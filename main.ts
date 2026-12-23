@@ -1,46 +1,69 @@
-// Strategy note: pass whenever no legal bid exists (the order needs more
-// capacity than is left, or its ceiling does not clear the 3-points-per-unit
-// cost). Otherwise start from the cheapest legal bid, one point above cost,
-// and shade upward by a deterministic share of the remaining headroom to the
-// ceiling. The share grows when capacity is scarce or the order is large
-// (only win those at a worthwhile price), grows slightly from seat 1 (seat 1
-// wins ties, so it can afford to ask a little more; seat 2 stays lower to
-// undercut), and shrinks late in the duel when leftover capacity would
-// otherwise go unused. Every input line is answered from that line alone,
-// with integer arithmetic only, so repeated runs write identical bytes.
+// How this bidder thinks, in one paragraph. A moment with no legal bid --
+// the order is bigger than the capacity left, or its ceiling never clears
+// three points per unit of cost -- is always a pass. Early in a duel it
+// also passes on thin orders, ones whose ceiling leaves at most a point of
+// margin per unit, unless capacity is plentiful next to the orders still
+// to come: those units are worth more saved for a richer order. Every
+// other order gets a bid built from the cheapest legal price plus a share
+// of the gap up to the ceiling. That share is driven mainly by capacity
+// per remaining order rather than by raw capacity, so ten units left at
+// order 3 (scarce, ask more) is treated nothing like ten units left at
+// order 27 (stranded, bid keenly and use them). Large orders and thin
+// margins push the share up, rich margins let it shade a little, seat 1
+// asks slightly more because it wins ties while seat 2 undercuts, and the
+// last orders drop toward the floor so capacity is not left unused. Only
+// integer arithmetic on the line itself, so reruns are byte-identical.
 
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-function decide(
-  order: number,
-  size: number,
-  ceiling: number,
-  capacity: number,
-  seat: number,
+function chooseMove(
+  orderNo: number,
+  units: number,
+  cap: number,
+  left: number,
+  seatNo: number,
 ): string {
-  const cheapest = 3 * size + 1;
-  if (size > capacity || cheapest > ceiling) {
+  const floorBid = units * 3 + 1;
+  if (units > left || floorBid > cap) {
     return "pass";
   }
 
-  const headroom = ceiling - cheapest;
+  const roundsToGo = 31 - orderNo;
+  const bestMargin = cap - units * 3;
+  const marginPerUnitTenths = Math.floor((bestMargin * 10) / units);
+  const capacityPerRoundTenths = Math.floor((left * 10) / roundsToGo);
 
-  // Percentage of the headroom to add on top of the cheapest legal bid.
-  let share = 18;
-  if (capacity <= 10) share += 12;
-  if (capacity <= 5) share += 14;
-  share += 2 * size;
-  if (seat === 1) share += 6;
-  if (order >= 21) share -= 8;
-  if (order >= 27) share -= 10;
-  if (share < 4) share = 4;
-  if (share > 68) share = 68;
+  // Preserve scarce units: skip a thin order while richer ones may come,
+  // unless there is at least one unit per remaining order to spare.
+  const thinOrder = bestMargin <= units;
+  if (thinOrder && orderNo < 25 && left < roundsToGo) {
+    return "pass";
+  }
 
-  let bid = cheapest + Math.floor((headroom * share) / 100);
-  if (bid < cheapest) bid = cheapest;
-  if (bid > ceiling) bid = ceiling;
-  return String(bid);
+  // Share, in percent, of the floor-to-ceiling gap added to the floor.
+  let pct = 14;
+  if (capacityPerRoundTenths <= 4) pct += 26;
+  else if (capacityPerRoundTenths <= 7) pct += 16;
+  else if (capacityPerRoundTenths <= 10) pct += 8;
+  else if (capacityPerRoundTenths >= 18) pct -= 6;
+  else if (capacityPerRoundTenths >= 14) pct -= 3;
+
+  if (marginPerUnitTenths <= 15) pct += 10;
+  else if (marginPerUnitTenths >= 40) pct += 6;
+  pct += (units - 1) * 3;
+  pct += seatNo === 1 ? 5 : -4;
+
+  // Capacity that cannot all be spent before the duel ends is wasted
+  // unless the bid is keen enough to actually win something with it.
+  if (roundsToGo <= 4 && left >= units * 2) pct -= 12;
+  if (orderNo === 30) pct = 2;
+  if (pct < 2) pct = 2;
+  if (pct > 72) pct = 72;
+
+  const gap = cap - floorBid;
+  const offered = floorBid + Math.floor((gap * pct) / 100);
+  return String(Math.min(cap, Math.max(floorBid, offered)));
 }
 
 function main(): void {
@@ -78,7 +101,7 @@ function main(): void {
     ) {
       answers.push("pass");
     } else {
-      answers.push(decide(order, size, ceiling, capacity, seat));
+      answers.push(chooseMove(order, size, ceiling, capacity, seat));
     }
   }
 
